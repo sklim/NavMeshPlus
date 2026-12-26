@@ -38,7 +38,7 @@ namespace NavMeshPlus.Extensions
             coliderMeshMap = new Dictionary<uint, Mesh>();
             _root = null;
         }
-        
+
         private Mesh CreateMeshFromPolygon(List<Vector3> polygon)
         {
             var center = findCenter (polygon);
@@ -108,6 +108,24 @@ namespace NavMeshPlus.Extensions
             return center / (verts.Count / 2);
         }
 
+        static int GetShapeCount(Sprite sprite)
+        {
+#if UNITY_6000_7_OR_NEWER
+            return sprite.GetPhysicsOutlineCount();
+#else
+            return sprite.GetPhysicsShapeCount();
+#endif
+        }
+
+        static void GetShape(Sprite sprite, int index, List<Vector2> shape)
+        {
+#if UNITY_6000_7_OR_NEWER
+            sprite.GetPhysicsOutline(index, shape);
+#else
+            sprite.GetPhysicsShape(index, shape);
+#endif
+        }
+
         public Mesh GetMesh(Sprite sprite, Transform transform)
         {
             Mesh mesh;
@@ -117,7 +135,7 @@ namespace NavMeshPlus.Extensions
             }
             else
             {
-                var shapeCount = sprite.GetPhysicsShapeCount();
+                var shapeCount = GetShapeCount(sprite);
                 if (shapeCount > 0)
                 {
                     mesh = new Mesh();
@@ -126,7 +144,7 @@ namespace NavMeshPlus.Extensions
                     for (var i = 0; i < shapeCount; i++)
                     {
                         var shape = new List<Vector2>();
-                        sprite.GetPhysicsShape(i, shape);
+                        GetShape(sprite, i, shape);
                 
                         var vertices = shape.Select(point => new Vector3(point.x, point.y, 0.0f)).ToList();
 
@@ -238,6 +256,15 @@ namespace NavMeshPlus.Extensions
         }
     }
 
+    /// <summary>
+    /// Even when baking with overrideByGrid + useMeshPrefab, sprite tiles for which this returns true are baked
+    /// with their sprite physics shape instead of the cell mesh. Set it only while bake sources are collected.
+    /// </summary>
+    public static class NavMeshTileShape
+    {
+        public static Func<Sprite, bool> UseSpriteShape;
+    }
+
     class NavMeshBuilder2d
     {
         public static void CollectSources(List<NavMeshBuildSource> sources, NavMeshBuilder2dState builder)
@@ -328,7 +355,7 @@ namespace NavMeshPlus.Extensions
                 return;
             }
             Mesh mesh;
-            mesh = builder.GetMesh(spriteRenderer.sprite);
+            mesh = builder.GetMesh(spriteRenderer.sprite, spriteRenderer.transform);
             if (mesh == null)
             {
                 if (!builder.hideEditorLogs) Debug.Log($"{spriteRenderer.name} mesh is null");
@@ -338,16 +365,6 @@ namespace NavMeshPlus.Extensions
             src.shape = NavMeshBuildSourceShape.Mesh;
             src.component = spriteRenderer;
             src.area = area;
-
-            Mesh mesh;
-            mesh = builder.GetMesh(sprite.sprite, sprite.transform);
-            if (mesh == null)
-            {
-                Debug.Log($"{sprite.name} mesh is null");
-                return;
-            }
-
-            // src.transform = Matrix4x4.TRS(Vector3.Scale(sprite.transform.position, builder.overrideVector), sprite.transform.rotation, sprite.transform.lossyScale);
             src.transform = Matrix4x4.TRS(Vector3.Scale(spriteRenderer.transform.position, builder.overrideVector), spriteRenderer.transform.rotation, spriteRenderer.transform.lossyScale);
             src.sourceObject = mesh;
             sources.Add(src);
@@ -439,27 +456,10 @@ namespace NavMeshPlus.Extensions
                     }
                     if (modifierTilemap && modifierTilemap.TryGetTileModifier(vec3int, tilemap, out NavMeshModifierTilemap.TileModifier tileModifier))
                     {
-                        mesh = builder.GetMesh(tilemap.GetSprite(vec3int), tilemap.transform);
-                        src.transform = Matrix4x4.TRS(Vector3.Scale(tilemap.GetCellCenterWorld(vec3int), builder.overrideVector) - tilemap.layoutGrid.cellGap, tilemap.transform.rotation, tilemap.transform.lossyScale) * tilemap.orientationMatrix * tilemap.GetTransformMatrix(vec3int);
-                        src.sourceObject = mesh;
-                        sources.Add(src);
-                    }
-                    else if (builder.useMeshPrefab != null || (builder.overrideByGrid && builder.useMeshPrefab != null))
-                    {
-                        src.transform = Matrix4x4.TRS(Vector3.Scale(tilemap.GetCellCenterWorld(vec3int), builder.overrideVector), rot, size);
-                        src.sourceObject = sharedMesh;
-                        sources.Add(src);
-                    }
-                    else //default to box
-                    {
-                        var boxsrc = new NavMeshBuildSource();
-                        boxsrc.transform = Matrix4x4.TRS(Vector3.Scale(tilemap.GetCellCenterWorld(vec3int), builder.overrideVector) - tilemap.layoutGrid.cellGap, tilemap.transform.rotation, tilemap.transform.lossyScale) * tilemap.orientationMatrix * tilemap.GetTransformMatrix(vec3int);
-                        boxsrc.shape = NavMeshBuildSourceShape.Box;
-                        boxsrc.size = size;
-                        boxsrc.area = area;
-                        sources.Add(boxsrc);
-                    }
-                    
+                        src.area = tileModifier.overrideArea ? tileModifier.area : area;
+                    }    
+                    sources.Add(src);
+
                     builder.lookupCallback?.Invoke(tilemap.GetInstantiatedObject(vec3int), src);
                 }
             }
@@ -467,12 +467,15 @@ namespace NavMeshPlus.Extensions
 
         private static void CollectTile(Tilemap tilemap, NavMeshBuilder2dState builder, Vector3Int vec3int, Vector3 size, Mesh sharedMesh, Quaternion rot, ref NavMeshBuildSource src)
         {
-            if (!builder.overrideByGrid && tilemap.GetColliderType(vec3int) == Tile.ColliderType.Sprite)
+            var useSpriteShape = builder.overrideByGrid
+                ? NavMeshTileShape.UseSpriteShape != null && tilemap.GetSprite(vec3int) is Sprite shaped && NavMeshTileShape.UseSpriteShape(shaped)
+                : tilemap.GetColliderType(vec3int) == Tile.ColliderType.Sprite;
+            if (useSpriteShape)
             {
                 var sprite = tilemap.GetSprite(vec3int);
                 if (sprite != null)
                 {
-                    Mesh mesh = builder.GetMesh(sprite);
+                    Mesh mesh = builder.GetMesh(sprite, tilemap.transform);
                     src.component = tilemap;
                     src.transform = GetCellTransformMatrix(tilemap, builder.overrideVector, vec3int);
                     src.shape = NavMeshBuildSourceShape.Mesh;
