@@ -363,7 +363,7 @@ namespace NavMeshPlus.Extensions
             if (collider.usedByComposite)
 #endif
             {
-                collider = collider.GetComponent<CompositeCollider2D>();
+                collider = collider.composite;
             }
 
             Mesh mesh;
@@ -431,6 +431,12 @@ namespace NavMeshPlus.Extensions
                     }
 
                     CollectTile(tilemap, builder, vec3int, size, sharedMesh, rot, ref src);
+                    // CollectTile leaves `src` untouched when the tile has no sprite / mesh. A default
+                    // NavMeshBuildSource has shape Mesh (0) and a null sourceObject, so skip it.
+                    if (src.shape == NavMeshBuildSourceShape.Mesh && src.sourceObject == null)
+                    {
+                        continue;
+                    }
                     if (modifierTilemap && modifierTilemap.TryGetTileModifier(vec3int, tilemap, out NavMeshModifierTilemap.TileModifier tileModifier))
                     {
                         mesh = builder.GetMesh(tilemap.GetSprite(vec3int), tilemap.transform);
